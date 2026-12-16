@@ -21,7 +21,20 @@ const SummaryRow = ({ type, stats }) => {
     );
 };
 
-const MetricsTable = ({ type, id, benchmarkName, onDataChange, onStatsChange }) => {
+// type: label of the table ('test' or 'baseline').
+// entryType: which aggregateInfo entry of the build is shown, 'test' or 'baseline'.
+//     It differs from type when a test build is compared with another build,
+//     because the other build's 'test' entry is the baseline.
+// onStatsChange: called with the statistics of the enabled iterations,
+//     { [metricName]: { mean, max, min, median, std, CI } }, or null if none is enabled.
+const MetricsTable = ({
+    type,
+    entryType = type,
+    id,
+    benchmarkName,
+    onDataChange,
+    onStatsChange,
+}) => {
     const [data, setData] = useState([]);
     const [javaVersion, setJavaVersion] = useState([]);
     useEffect(() => {
@@ -35,7 +48,7 @@ const MetricsTable = ({ type, id, benchmarkName, onDataChange, onStatsChange }) 
                 const fliteredData = Object.values(aggregateInfo).find(
                     (item) =>
                         benchmarkName === item.benchmarkName &&
-                        item.buildName.includes(type)
+                        item.buildName.includes(entryType)
                 );
 
                 const [firstMetric] = fliteredData.metrics;
@@ -71,7 +84,7 @@ const MetricsTable = ({ type, id, benchmarkName, onDataChange, onStatsChange }) 
             }
         };
         updateData();
-    }, [id, benchmarkName, type, onDataChange]);
+    }, [id, benchmarkName, entryType, onDataChange]);
     useEffect(() => {
         if (data.length > 0 && onStatsChange) {
             const enabledData = data.filter(item => item.enabled);
@@ -89,7 +102,15 @@ const MetricsTable = ({ type, id, benchmarkName, onDataChange, onStatsChange }) 
                     const CI = Number(BenchmarkMath.confidence_interval(values) * 100).toFixed(2);
                     return { mean, max, min, median, std, CI };
                 });
-                onStatsChange(stats[0]); // Send first metric stats to parent
+                // Send the stats of every metric to the parent, by metric name
+                onStatsChange(
+                    Object.fromEntries(
+                        enabledData[0].metrics.map(({ metricName }, i) => [
+                            metricName,
+                            stats[i],
+                        ])
+                    )
+                );
             }
              else {
             onStatsChange(null);

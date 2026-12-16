@@ -7,18 +7,78 @@ import {
 } from '@ant-design/icons';
 import MetricsTable from './MetricsTable';
 import { getParams } from '../utils/query';
+import { fetchData } from '../utils/Utils';
+import {
+    calculatePercentage,
+    getHigherBetter,
+    getScoreLevel,
+    notifyStatsSaved,
+} from './trafficLightUtils';
+
+const SCORE_DISPLAY = {
+    green: {
+        icon: <CheckCircleOutlined />,
+        color: 'rgb(44, 190, 78)',
+        status: 'No Regression',
+    },
+    yellow: {
+        icon: <WarningOutlined />,
+        color: 'rgb(218, 165, 32)',
+        status: 'Possible Regression',
+    },
+    red: {
+        icon: <CloseCircleOutlined />,
+        color: 'rgb(255, 85, 0)',
+        status: 'Regression',
+    },
+    grey: { icon: null, color: '#999', status: 'N/A' },
+};
 
 function MetricsDetails() {
-    const { testId, baselineId, benchmarkName } = getParams(location.search);
+    // metricName: the metric that was clicked in the Traffic Light.
+    // baselineType: which entry of the baseline build is the baseline. It is
+    //     'test' when the test build is compared with a different build.
+    const {
+        testId,
+        baselineId,
+        benchmarkName,
+        metricName: metricNameParam,
+        baselineType = 'baseline',
+    } = getParams(location.search);
 
     // State to track data from both tables
     const [testData, setTestData] = useState(null);
     const [baselineData, setBaselineData] = useState(null);
+    // Statistics of the enabled iterations of every metric, by metric name
     const [testStats, setTestStats] = useState(null);
     const [baselineStats, setBaselineStats] = useState(null);
     const [saving, setSaving] = useState(false);
-    const [percentage, setPercentage] = useState(null);
-    const [higherbetter, setHigherbetter] = useState(true);
+    // undefined until loaded, so the score is not calculated with a guessed higherbetter
+    const [metricProps, setMetricProps] = useState();
+
+    useEffect(() => {
+        const loadMetricProps = async () => {
+            setMetricProps((await fetchData('/api/getBenchmarkMetricProps')) || {});
+        };
+        loadMetricProps();
+    }, []);
+
+    // The score is for one metric. Old links without a metric use the first one.
+    const metricName = metricNameParam || Object.keys(testStats || {})[0];
+    const testMetricStats = testStats?.[metricName];
+    const baselineMetricStats = baselineStats?.[metricName];
+    const higherbetter =
+        metricProps && metricName
+            ? getHigherBetter(metricProps, benchmarkName, metricName)
+            : undefined;
+    const percentage =
+        testMetricStats && baselineMetricStats && higherbetter !== undefined
+            ? calculatePercentage(
+                  testMetricStats.mean,
+                  baselineMetricStats.mean,
+                  higherbetter
+              )
+            : null;
 
     // Save handler for both tables
     const handleSave = async () => {
@@ -54,6 +114,8 @@ function MetricsDetails() {
                     baselineStats,
                     testDisabledIterations,
                     baselineDisabledIterations,
+                    testEntryType: 'test',
+                    baselineEntryType: baselineType,
                 }),
             });
 
@@ -67,6 +129,24 @@ function MetricsDetails() {
                 message.success(
                     '✓ Both TEST and BASELINE statistics saved successfully!'
                 );
+                // Update an open Traffic Light page, without a new Compare
+                notifyStatsSaved({
+                    benchmarkName,
+                    updates: [
+                        {
+                            id: testId,
+                            role: 'test',
+                            statsByMetric: testStats,
+                            disabledIterations: testDisabledIterations,
+                        },
+                        {
+                            id: baselineId,
+                            role: 'baseline',
+                            statsByMetric: baselineStats,
+                            disabledIterations: baselineDisabledIterations,
+                        },
+                    ],
+                });
             } else {
                 message.error(
                     'Failed to save: ' + (result.error || 'Unknown error')
@@ -80,57 +160,8 @@ function MetricsDetails() {
         }
     };
 
-    // Calculate percentage score whenever stats change (real-time recalculation)
-    useEffect(() => {
-        if (testStats && baselineStats) {
-            const testScore = Number(testStats.mean);
-            const baselineScore = Number(baselineStats.mean);
-
-            let calculatedPercentage = null;
-            if (higherbetter) {
-                calculatedPercentage = Number(
-                    (testScore * 100) / baselineScore
-                ).toFixed(2);
-            } else {
-                calculatedPercentage = Number(
-                    (baselineScore * 100) / testScore
-                ).toFixed(2);
-            }
-
-            setPercentage(calculatedPercentage);
-        } else {
-            setPercentage(null);
-        }
-    }, [testStats, baselineStats, higherbetter]);
-
-    // Determine icon and color based on percentage
-    const getScoreDisplay = () => {
-        if (percentage === null)
-            return { icon: null, color: '#999', status: 'N/A' };
-
-        const score = Number(percentage);
-        if (score > 98) {
-            return {
-                icon: <CheckCircleOutlined />,
-                color: 'rgb(44, 190, 78)',
-                status: 'No Regression',
-            };
-        } else if (score > 90) {
-            return {
-                icon: <WarningOutlined />,
-                color: 'rgb(218, 165, 32)',
-                status: 'Possible Regression',
-            };
-        } else {
-            return {
-                icon: <CloseCircleOutlined />,
-                color: 'rgb(255, 85, 0)',
-                status: 'Regression',
-            };
-        }
-    };
-
-    const scoreDisplay = getScoreDisplay();
+    // Icon and color of the score, recalculated on every render when stats change
+    const scoreDisplay = SCORE_DISPLAY[getScoreLevel(percentage)];
 
     return (
         <div>
@@ -160,6 +191,7 @@ function MetricsDetails() {
                             }}
                         >
                             Metrics Details - {benchmarkName}
+                            {metricName ? ` - ${metricName}` : ''}
                         </div>
                         <div
                             style={{
@@ -200,7 +232,9 @@ function MetricsDetails() {
                             }}
                         >
                             <Statistic
-                                title="Benchmark Performance Score"
+                                title={`Benchmark Performance Score${
+                                    metricName ? ` (${metricName})` : ''
+                                }`}
                                 value={percentage}
                                 suffix="%"
                                 valueStyle={{
@@ -227,8 +261,8 @@ function MetricsDetails() {
                                         marginTop: 4,
                                     }}
                                 >
-                                    Test Mean: {testStats?.mean || 'N/A'} | Test
-                                    CI: {testStats?.CI || 'N/A'}%
+                                    Test Mean: {testMetricStats?.mean || 'N/A'} |
+                                    Test CI: {testMetricStats?.CI || 'N/A'}%
                                 </div>
                                 <div
                                     style={{
@@ -238,8 +272,9 @@ function MetricsDetails() {
                                     }}
                                 >
                                     Baseline Mean:{' '}
-                                    {baselineStats?.mean || 'N/A'} | Baseline
-                                    CI: {baselineStats?.CI || 'N/A'}%
+                                    {baselineMetricStats?.mean || 'N/A'} |
+                                    Baseline CI:{' '}
+                                    {baselineMetricStats?.CI || 'N/A'}%
                                 </div>
                             </div>
                         </div>
@@ -257,6 +292,7 @@ function MetricsDetails() {
             <Divider />
             <MetricsTable
                 type="baseline"
+                entryType={baselineType}
                 id={baselineId}
                 benchmarkName={benchmarkName}
                 onDataChange={setBaselineData}
