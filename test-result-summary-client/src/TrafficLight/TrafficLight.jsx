@@ -12,6 +12,15 @@ import { fetchData, getInfoFromBuildName } from '../utils/Utils';
 import { params } from '../utils/query';
 import { Button } from '../Components/Button';
 import _, { first, identity, uniq } from 'lodash';
+import {
+    calculatePercentage,
+    formatCI,
+    getEffectiveStats,
+    getHigherBetter,
+    getScoreLevel,
+    patchSavedStats,
+    subscribeStatsSaved,
+} from './trafficLightUtils';
 function TrafficLight() {
     const [topBuild, setTopBuild] = useState();
     const [topBuildOptions, setTopBuildOptions] = useState([]);
@@ -40,6 +49,15 @@ function TrafficLight() {
     useEffect(() => {
         fetchDataAndUpdate();
     }, []);
+    // Statistics saved on the Metrics Details page (another tab) are applied to
+    // the table without a new Compare.
+    useEffect(
+        () =>
+            subscribeStatsSaved((message) =>
+                settableData((rows) => patchSavedStats(rows, message))
+            ),
+        []
+    );
     async function fetchDataAndUpdate() {
         const data = await fetchData(`/api/getTopLevelBuildNames?type=Perf`);
         if (data) {
@@ -123,7 +141,6 @@ function TrafficLight() {
                 }) => {
                     const { benchmarkName, benchmarkVariant, buildName } =
                         aggregateInfo;
-                    const benchmark = benchmarkName.split('-')[0];
                     const { platform } = getInfoFromBuildName(buildName);
                     const originBuildNameTitle = parentBuildName.slice(
                         0,
@@ -137,24 +154,26 @@ function TrafficLight() {
                         buildType === 'test'
                             ? testJavaVersionMap.get(originBuildNameTitle)
                             : baselineJavaVersionMap.get(originBuildNameTitle);
+                    // Which aggregateInfo entry the values come from. It is 'test'
+                    // for a baseline when the baseline is another build's test run.
+                    const entryType = aggregateInfo.buildName.endsWith(
+                        '_baseline'
+                    )
+                        ? 'baseline'
+                        : 'test';
                     return aggregateInfo.metrics.map(
                         ({ name: metricsName, statValues, rawValues, filteredStatValues, disabledIterations }) => {
-                            let higherbetter = true;
-                            const benchmarchMetric = metricPropsJSON[benchmark]
-                                ? metricPropsJSON[benchmark].metrics
-                                : null;
-                            if (
-                                benchmarchMetric &&
-                                benchmarchMetric[metricsName]
-                            ) {
-                                higherbetter =
-                                    benchmarchMetric[metricsName].higherbetter;
-                            }
+                            const higherbetter = getHigherBetter(
+                                metricPropsJSON,
+                                benchmarkName,
+                                metricsName
+                            );
                             return {
                                 _id,
                                 parentBuildName,
                                 buildNameTitle,
                                 buildType,
+                                entryType,
                                 metricsName,
                                 statValues,
                                 rawValues,
@@ -198,31 +217,26 @@ function TrafficLight() {
                 buildNameTitle === title && buildType === 'baseline'
         );
         if (testBuild && baselineBuild) {
-            let percentage = -1;
-            const testValues = testBuild.filteredStatValues || testBuild.statValues;
-            const baselineValues = baselineBuild.filteredStatValues || baselineBuild.statValues;
+            const testValues = getEffectiveStats(testBuild);
+            const baselineValues = getEffectiveStats(baselineBuild);
             const testScore = Number(testValues.mean).toFixed(0);
             const baselineScore = Number(baselineValues.mean).toFixed(0);
-            if (testBuild.higherbetter) {
-                percentage = Number((testScore * 100) / baselineScore).toFixed(
-                    2
-                );
-            } else {
-                percentage = Number((baselineScore * 100) / testScore).toFixed(
-                    2
-                );
-            }
-            const testCI = Number(testValues.CI).toFixed(2) + '%';
-            const baselineCI = Number(baselineValues.CI).toFixed(2) + '%';
-            const totalCI = Number(Number(testValues.CI) + Number(baselineValues.CI)).toFixed(2) + '%';
+            const percentage = calculatePercentage(
+                testValues.mean,
+                baselineValues.mean,
+                testBuild.higherbetter
+            );
+            const testCI = formatCI(testValues.CI);
+            const baselineCI = formatCI(baselineValues.CI);
+            const totalCI = formatCI(testValues.CI + baselineValues.CI);
             const testJavaVersion = testBuild.javaVersion;
             const baselineJaveVersion = baselineBuild.javaVersion;
-            let icon = iconRed;
-            if (percentage > 98) {
-                icon = iconGreen;
-            } else if (percentage > 90) {
-                icon = iconYellow;
-            }
+            const icon = {
+                green: iconGreen,
+                yellow: iconYellow,
+                red: iconRed,
+                grey: iconGrey,
+            }[getScoreLevel(percentage)];
             return (
                 <Tooltip
                     title={
@@ -260,7 +274,7 @@ function TrafficLight() {
                                     gap: 5,
                                 }}
                             >
-                                {icon} {percentage}%
+                                {icon} {percentage === null ? 'N/A' : `${percentage}%`}
                             </div>
                         </Link>
                         <Divider type="vertical" />
@@ -271,6 +285,8 @@ function TrafficLight() {
                                     testId: testBuild._id,
                                     baselineId: baselineBuild._id,
                                     benchmarkName: testBuild.benchmarkName,
+                                    metricName: testBuild.metricsName,
+                                    baselineType: baselineBuild.entryType,
                                 }),
                             }}
                             target="_blank"

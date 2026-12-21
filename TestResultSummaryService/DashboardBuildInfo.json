@@ -1,15 +1,8 @@
 {
-    "CustomJenkins": {
-        "url": "https://customJenkinsServer",
-        "builds": [
-            "Test_openjdk8_j9_sanity.functional_x86-64_linux",
-            "Test_openjdk11_j9_sanity.functional_x86-64_linux",
-            "Test_openjdk11_j9_sanity.functional_x86-64_windows"
-        ],
-        "default": [
-            "Test_openjdk8_j9_sanity.functional_x86-64_linux",
-            "Test_openjdk11_j9_sanity.functional_x86-64_linux"
-        ]
+    "HYC_Runtimes": {
+        "url": "https://hyc-runtimes-jenkins.swg-devops.com",
+        "builds": ["Perf_Pipeline_Grinder"],
+        "default": ["Perf_Pipeline_Grinder"]
     },
     "AdoptOpenJDK": {
         "url": "https://ci.adoptium.net",
