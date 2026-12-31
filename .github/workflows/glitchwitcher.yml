@@ -5,26 +5,39 @@ on:
     types: [created]
 
 permissions:
-  pull-requests: write
-  issues: write
   contents: read
 
 jobs:
+  # Runs the analysis. This job handles a user-chosen repository and holds no secrets
+  # other than the read-scoped GITHUB_TOKEN. Publishing to aqa-triage-data is a separate job.
   glitch-witcher:
     runs-on: ubuntu-latest
-    if: contains(github.event.comment.body, 'GlitchWitcher')
+    # Only trusted users may trigger the workflow.
+    if: >-
+      contains(github.event.comment.body, 'GlitchWitcher') &&
+      contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association)
+    permissions:
+      contents: read
+      pull-requests: write
+      issues: write
+    outputs:
+      full_repo_name: ${{ steps.parse-command.outputs.full_repo_name }}
+      pr_link: ${{ steps.parse-command.outputs.pr_link }}
+      publish: ${{ steps.check-dataset.outputs.dataset_exists == 'false' || steps.check-dataset.outputs.model_exists == 'false' }}
 
     steps:
       - name: Parse GlitchWitcher Command
         id: parse-command
-        uses: actions/github-script@v6
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         with:
           script: |
             const body = context.payload.comment?.body ?? '';
             core.info(`Full comment: ${body}`);
 
+            const NAME = '[A-Za-z0-9_.-]+';
+
             // Look for an explicit PR link in the comment
-            const linkMatch = body.match(/https:\/\/github\.com\/[^/]+\/[^/]+\/pull\/\d+/);
+            const linkMatch = body.match(new RegExp(`https://github\\.com/${NAME}/${NAME}/pull/\\d+`));
 
             let prLink = null;
             if (linkMatch) {
@@ -45,12 +58,16 @@ jobs:
             }
 
             // Extract repo owner/name/number from the PR link
-            const m = prLink.match(/^https:\/\/github\.com\/([^/]+)\/([^/]+)\/pull\/(\d+)$/);
+            const m = prLink.match(new RegExp(`^https://github\\.com/(${NAME})/(${NAME})/pull/(\\d+)$`));
             if (!m) {
               core.setFailed(`ERROR: Could not parse repository info from PR link: ${prLink}`);
               return;
             }
             const [, repoOwner, repoName, prNumber] = m;
+            if (repoOwner.includes('..') || repoName.includes('..') || repoName.startsWith('.') || repoOwner.startsWith('-')) {
+              core.setFailed('ERROR: Invalid repository owner or name');
+              return;
+            }
             const fullRepoName = `${repoOwner}-${repoName}`;
             const repoUrl = `https://github.com/${repoOwner}/${repoName}.git`;
 
@@ -62,34 +79,46 @@ jobs:
             core.setOutput('repo_url', repoUrl)
 
       - name: Set up Python
-        uses: actions/setup-python@v4
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.10"
 
       - name: Install dependencies
         run: |
-          pip install tensorflow==2.12.0 pandas joblib scipy numpy urllib3 scikit-learn
+          pip install tensorflow==2.12.0 numpy==1.23.5 pandas==1.5.3 scipy==1.10.1 scikit-learn==1.2.2 joblib==1.2.0 urllib3==1.26.20
           sudo apt-get update
           sudo apt-get install -y cloc git
 
-      - name: Download scripts
+      - name: Checkout adoptium/aqa-test-tools (scripts)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: aqa-test-tools
+          persist-credentials: false
+
+      - name: Checkout adoptium/aqa-triage-data (scripts)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: adoptium/aqa-triage-data
+          path: aqa-triage-data
+          ref: main
+          persist-credentials: false
+
+      - name: Copy scripts
         run: |
-          echo "Downloading scripts from aqa-test-tools repository..."
-          curl -L -o ExtractTraditionalFeatures.sh "https://raw.githubusercontent.com/adoptium/aqa-triage-data/refs/heads/main/GlitchWitcher/Traditional%20Dataset/ExtractTraditionalFeatures.sh"
-          curl -L -o extract_traditional_features.sh "https://raw.githubusercontent.com/adoptium/aqa-test-tools/refs/heads/master/BugPredict/GlitchWitcher/extract_traditional_features.sh"
-          curl -L -o predict.py "https://raw.githubusercontent.com/adoptium/aqa-test-tools/refs/heads/master/BugPredict/GlitchWitcher/predict.py"
-          curl -L -o save_trained_model.py "https://raw.githubusercontent.com/adoptium/aqa-test-tools/refs/heads/master/BugPredict/GlitchWitcher/save_trained_model.py"
-          curl -L -o REPD_Impl.py "https://raw.githubusercontent.com/adoptium/aqa-test-tools/refs/heads/master/BugPredict/GlitchWitcher/REPD_Impl.py"
-          curl -L -o autoencoder.py "https://raw.githubusercontent.com/adoptium/aqa-test-tools/refs/heads/master/BugPredict/GlitchWitcher/autoencoder.py"
-          curl -L -o stat_util.py "https://raw.githubusercontent.com/adoptium/aqa-test-tools/refs/heads/master/BugPredict/GlitchWitcher/stat_util.py"
+          cp "aqa-triage-data/GlitchWitcher/Traditional Dataset/ExtractTraditionalFeatures.sh" .
+          for f in extract_traditional_features.sh predict.py save_trained_model.py REPD_Impl.py autoencoder.py stat_util.py; do
+            cp "aqa-test-tools/BugPredict/GlitchWitcher/$f" .
+          done
           chmod +x ExtractTraditionalFeatures.sh
           chmod +x extract_traditional_features.sh
 
       - name: Check Dataset Availability
         id: check-dataset
+        env:
+          FULL_REPO_NAME: ${{ steps.parse-command.outputs.full_repo_name }}
         run: |
-          dataset_url="https://raw.githubusercontent.com/adoptium/aqa-triage-data/refs/heads/main/GlitchWitcher/Traditional%20Dataset/${{ steps.parse-command.outputs.full_repo_name }}/${{ steps.parse-command.outputs.full_repo_name }}.csv"
-          base_model_url="https://raw.githubusercontent.com/adoptium/aqa-triage-data/refs/heads/main/GlitchWitcher/Traditional%20Dataset/${{ steps.parse-command.outputs.full_repo_name }}/trained_model"
+          dataset_url="https://raw.githubusercontent.com/adoptium/aqa-triage-data/refs/heads/main/GlitchWitcher/Traditional%20Dataset/${FULL_REPO_NAME}/${FULL_REPO_NAME}.csv"
+          base_model_url="https://raw.githubusercontent.com/adoptium/aqa-triage-data/refs/heads/main/GlitchWitcher/Traditional%20Dataset/${FULL_REPO_NAME}/trained_model"
           echo "Checking dataset availability..."
           echo "Dataset URL: $dataset_url"
           echo "Model base URL: $base_model_url"
@@ -99,10 +128,10 @@ jobs:
 
           # Check if dataset CSV exists
           if curl -sI --fail "$dataset_url" > /dev/null 2>&1; then
-            echo "Dataset CSV found for ${{ steps.parse-command.outputs.full_repo_name }}"
+            echo "Dataset CSV found for ${FULL_REPO_NAME}"
             dataset_exists="true"
           else
-            echo "Dataset CSV not found for ${{ steps.parse-command.outputs.full_repo_name }}"
+            echo "Dataset CSV not found for ${FULL_REPO_NAME}"
           fi
 
           # Check if TF model artifacts exist
@@ -127,9 +156,12 @@ jobs:
 
       - name: Generate Dataset if Missing
         if: steps.check-dataset.outputs.dataset_exists == 'false'
+        env:
+          FULL_REPO_NAME: ${{ steps.parse-command.outputs.full_repo_name }}
+          REPO_URL: ${{ steps.parse-command.outputs.repo_url }}
         run: |
-          echo "Generating dataset for ${{ steps.parse-command.outputs.full_repo_name }}..."
-          ./ExtractTraditionalFeatures.sh "${{ steps.parse-command.outputs.repo_url }}"
+          echo "Generating dataset for ${FULL_REPO_NAME}..."
+          ./ExtractTraditionalFeatures.sh "$REPO_URL"
 
           # Find the generated CSV file
           csv_file=$(find . -name "*.csv" -path "./metrics_output_*" | head -1)
@@ -143,12 +175,16 @@ jobs:
 
       - name: Train Model if Missing
         if: steps.check-dataset.outputs.dataset_exists == 'false' || steps.check-dataset.outputs.model_exists == 'false'
+        env:
+          FULL_REPO_NAME: ${{ steps.parse-command.outputs.full_repo_name }}
+          DATASET_EXISTS: ${{ steps.check-dataset.outputs.dataset_exists }}
+          DATASET_URL: ${{ steps.check-dataset.outputs.dataset_url }}
         run: |
-          echo "Training model for ${{ steps.parse-command.outputs.full_repo_name }}..."
+          echo "Training model for ${FULL_REPO_NAME}..."
 
           # Determine dataset path
-          if [ "${{ steps.check-dataset.outputs.dataset_exists }}" == "true" ]; then
-            dataset_path="${{ steps.check-dataset.outputs.dataset_url }}"
+          if [ "$DATASET_EXISTS" == "true" ]; then
+            dataset_path="$DATASET_URL"
           else
             dataset_path="$csv_file_path"
           fi
@@ -163,105 +199,50 @@ jobs:
 
           echo "Model training completed successfully"
 
-      - name: Checkout adoptium/aqa-triage-data
+      - name: Prepare publish content
         if: steps.check-dataset.outputs.dataset_exists == 'false' || steps.check-dataset.outputs.model_exists == 'false'
-        uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
-        with:
-          repository: adoptium/aqa-triage-data
-          path: aqa-triage-data
-          ref: main
-
-      - name: Prepare PR content
-        id: prep-pr
-        if: steps.check-dataset.outputs.dataset_exists == 'false' || steps.check-dataset.outputs.model_exists == 'false'
+        env:
+          FULL_REPO_NAME: ${{ steps.parse-command.outputs.full_repo_name }}
+          DATASET_EXISTS: ${{ steps.check-dataset.outputs.dataset_exists }}
+          MODEL_EXISTS: ${{ steps.check-dataset.outputs.model_exists }}
         run: |
-          echo "Preparing PR contents for adoptium/aqa-triage-data..."
+          # Staging directory, uploaded as an artifact and published by the separate "publish" job
+          mkdir -p publish
 
-          # Compute variables
-          branch_name="add-dataset-${{ steps.parse-command.outputs.full_repo_name }}-$(date +%Y%m%d-%H%M%S)"
-          target_dir="GlitchWitcher/Traditional Dataset/${{ steps.parse-command.outputs.full_repo_name }}"
-
-          # Create target directory and copy artifacts
-          mkdir -p "aqa-triage-data/$target_dir"
-
-          if [ "${{ steps.check-dataset.outputs.dataset_exists }}" == "false" ]; then
+          if [ "$DATASET_EXISTS" == "false" ]; then
             echo "Copying CSV file..."
-            cp "$csv_file_path" "aqa-triage-data/$target_dir/${{ steps.parse-command.outputs.full_repo_name }}.csv"
+            cp "$csv_file_path" "publish/${FULL_REPO_NAME}.csv"
           fi
 
-          if [ "${{ steps.check-dataset.outputs.model_exists }}" == "false" ]; then
+          if [ "$MODEL_EXISTS" == "false" ]; then
             echo "Copying trained model..."
-            cp -r "trained_model" "aqa-triage-data/$target_dir/"
+            cp -r "trained_model" "publish/"
           fi
 
-          # Create PR body in target repo workspace
-          cat > "aqa-triage-data/pr_body.md" << 'EOF'
-          # GlitchWitcher Dataset Addition
-
-          This PR adds the dataset and trained model for repository: **${{ steps.parse-command.outputs.repo_owner }}/${{ steps.parse-command.outputs.repo_name }}**
-
-          ## Contents:
-          - Dataset CSV file: `${{ steps.parse-command.outputs.full_repo_name }}.csv`
-          - Trained model directory: `trained_model/`
-
-          ## Triggered by:
-          - Comment in: ${{ github.event.issue.html_url }}
-          - Target PR: ${{ steps.parse-command.outputs.pr_link }}
-
-          This PR was automatically generated by the GlitchWitcher workflow.
-          EOF
-
-          # Outputs for subsequent steps
-          echo "branch_name=$branch_name" >> "$GITHUB_OUTPUT"
-          echo "target_dir=$target_dir" >> "$GITHUB_OUTPUT"
-          echo "pr_body_path=aqa-triage-data/pr_body.md" >> "$GITHUB_OUTPUT"
-
-      - name: Create Pull Request to aqa-triage-data
-        id: cpr
+      - name: Upload publish content
         if: steps.check-dataset.outputs.dataset_exists == 'false' || steps.check-dataset.outputs.model_exists == 'false'
-        uses: peter-evans/create-pull-request@271a8d0340265f705b14b6d32b9829c1cb33d45e # v7.0.8
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          token: ${{ secrets.ADOPTIUM_AQAVIT_BOT_TOKEN }}
-          path: aqa-triage-data
-          commit-message: "Add dataset and trained model for ${{ steps.parse-command.outputs.full_repo_name }}"
-          committer: GlitchWitcher Bot <glitchwicher-bot@adoptium.net>
-          author: GlitchWitcher Bot <glitchwicher-bot@adoptium.net>
-          title: "Add GlitchWitcher dataset for ${{ steps.parse-command.outputs.full_repo_name }}"
-          body-path: ${{ steps.prep-pr.outputs.pr_body_path }}
-          branch: ${{ steps.prep-pr.outputs.branch_name }}
-          base: main
-          draft: false
-          add-paths: |
-            ${{ steps.prep-pr.outputs.target_dir }}/**
-
-      - name: Merge PR (same behavior as before)
-        if: steps.cpr.outputs.pull-request-number != ''
-        run: |
-          PR_NUMBER="${{ steps.cpr.outputs.pull-request-number }}"
-          PR_URL="${{ steps.cpr.outputs.pull-request-url }}"
-          echo "✅ Successfully created PR #$PR_NUMBER"
-          echo "PR URL: $PR_URL"
-
-          echo "Enabling auto-merge for PR #$PR_NUMBER..."
-          MERGE_RESPONSE=$(curl -sS -X PUT \
-            -H "Authorization: token ${{ secrets.ADOPTIUM_AQAVIT_BOT_TOKEN }}" \
-            -H "Accept: application/vnd.github.v3+json" \
-            "https://api.github.com/repos/adoptium/aqa-triage-data/pulls/$PR_NUMBER/merge" \
-            -d "{
-              \"commit_title\": \"Auto-merge: Add GlitchWitcher dataset for ${{ steps.parse-command.outputs.full_repo_name }}\",
-              \"commit_message\": \"Automatically merged by GlitchWitcher workflow\",
-              \"merge_method\": \"squash\"
-            }")
-          echo "Auto-merge response: $MERGE_RESPONSE"
+          name: glitchwitcher-publish
+          path: publish
+          retention-days: 7
 
       - name: Run Analysis on Target PR
         id: analysis
+        env:
+          PR_LINK: ${{ steps.parse-command.outputs.pr_link }}
+          REPO_OWNER: ${{ steps.parse-command.outputs.repo_owner }}
+          REPO_NAME: ${{ steps.parse-command.outputs.repo_name }}
+          PR_NUMBER: ${{ steps.parse-command.outputs.pr_number }}
+          REPO_URL: ${{ steps.parse-command.outputs.repo_url }}
+          MODEL_EXISTS: ${{ steps.check-dataset.outputs.model_exists }}
+          BASE_MODEL_URL: ${{ steps.check-dataset.outputs.base_model_url }}
         run: |
           set -e
-          echo "Running GlitchWitcher analysis on ${{ steps.parse-command.outputs.pr_link }}..."
+          echo "Running GlitchWitcher analysis on ${PR_LINK}..."
 
           # Get PR details using GitHub API
-          pr_api_url="https://api.github.com/repos/${{ steps.parse-command.outputs.repo_owner }}/${{ steps.parse-command.outputs.repo_name }}/pulls/${{ steps.parse-command.outputs.pr_number }}"
+          pr_api_url="https://api.github.com/repos/${REPO_OWNER}/${REPO_NAME}/pulls/${PR_NUMBER}"
           pr_info=$(curl -s -H "Accept: application/vnd.github.v3+json" "$pr_api_url")
 
           # Parse base/head SHAs using Python (more robust than grep)
@@ -272,10 +253,10 @@ jobs:
           echo "Head SHA: $head_sha"
 
           # Clone the target repository
-          git clone "${{ steps.parse-command.outputs.repo_url }}" target_repo
+          git clone "$REPO_URL" target_repo
 
           # Ensure we have the PR head commit (works for forks)
-          git -C target_repo fetch origin "pull/${{ steps.parse-command.outputs.pr_number }}/head:prhead" || true
+          git -C target_repo fetch origin "pull/${PR_NUMBER}/head:prhead" || true
           git -C target_repo fetch --all --tags --prune
 
           # Get changed files between base..head (C/C++ only)
@@ -342,10 +323,10 @@ jobs:
 
           # Prepare trained model: Prefer remote artifacts; otherwise use locally trained model
           have_model="false"
-          if [ "${{ steps.check-dataset.outputs.model_exists }}" == "true" ]; then
+          if [ "$MODEL_EXISTS" == "true" ]; then
             echo "Preparing TensorFlow model artifacts from remote..."
             mkdir -p trained_model
-            base_url="${{ steps.check-dataset.outputs.base_model_url }}"
+            base_url="$BASE_MODEL_URL"
             curl -fSL -o trained_model/metadata.json                   "$base_url/metadata.json"
             curl -fSL -o trained_model/classifier_params.json          "$base_url/classifier_params.json"
             curl -fSL -o trained_model/autoencoder.index               "$base_url/autoencoder.index"
@@ -383,14 +364,16 @@ jobs:
           if [ -f "metrics_output_base/summary_metrics.csv" ] && [ -f "metrics_output_head/summary_metrics.csv" ]; then
             comparison_result=$(python3 compare_predictions.py)
             if [ -n "$comparison_result" ]; then
+              # Random delimiter so file names from the analysed repository cannot terminate the output early
+              delimiter="EOF_$(openssl rand -hex 16)"
               {
-                echo "comment<<EOF"
+                echo "comment<<${delimiter}"
                 echo "$comparison_result"
                 echo ""
                 echo "### 📋 Interpretation Note:"
                 echo "> The values shown are Probability Densities (PDFs), not probabilities. They represent the model's assessment of how likely a file's characteristics are to be 'defective' vs. 'non-defective'. A higher value indicates a better fit for that category. Very small values are expected and normal."
                 echo ""
-                echo "EOF"
+                echo "${delimiter}"
               } >> $GITHUB_OUTPUT
             else
               echo "comment=Comparison prediction produced no output." >> $GITHUB_OUTPUT
@@ -401,7 +384,7 @@ jobs:
 
       - name: Comment on PR
         if: steps.analysis.outputs.comment != ''
-        uses: actions/github-script@v6
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         env:
           COMMENT_BODY: "${{ steps.analysis.outputs.comment }}"
           PR_LINK: "${{ steps.parse-command.outputs.pr_link }}"
@@ -424,3 +407,84 @@ jobs:
               repo: context.repo.repo,
               body: commentBody
             });
+
+  # Opens the PR in aqa-triage-data. The PAT is only available here, and only after a reviewer
+  # approves the "aqavit-publish" Environment. This job runs no code from the analysed repository.
+  # The PR is NOT merged here; a committer on aqa-triage-data reviews and merges it.
+  publish:
+    needs: glitch-witcher
+    if: needs.glitch-witcher.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    environment: aqavit-publish
+    permissions:
+      contents: read
+    steps:
+      - name: Download publish content
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: glitchwitcher-publish
+          path: publish
+
+      - name: Checkout adoptium/aqa-triage-data
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: adoptium/aqa-triage-data
+          path: aqa-triage-data
+          ref: main
+          persist-credentials: false
+
+      - name: Prepare PR content
+        id: prep-pr
+        env:
+          FULL_REPO_NAME: ${{ needs.glitch-witcher.outputs.full_repo_name }}
+          PR_LINK: ${{ needs.glitch-witcher.outputs.pr_link }}
+          ISSUE_URL: ${{ github.event.issue.html_url }}
+        run: |
+          echo "Preparing PR contents for adoptium/aqa-triage-data..."
+
+          # Compute variables
+          branch_name="add-dataset-${FULL_REPO_NAME}-$(date +%Y%m%d-%H%M%S)"
+          target_dir="GlitchWitcher/Traditional Dataset/${FULL_REPO_NAME}"
+
+          # Create target directory and copy artifacts
+          mkdir -p "aqa-triage-data/$target_dir"
+          cp -r publish/. "aqa-triage-data/$target_dir/"
+
+          # Create PR body in target repo workspace
+          cat > "aqa-triage-data/pr_body.md" << EOF
+          # GlitchWitcher Dataset Addition
+
+          This PR adds the dataset and trained model for repository: **${FULL_REPO_NAME}**
+
+          ## Contents:
+          - Dataset CSV file: \`${FULL_REPO_NAME}.csv\`
+          - Trained model directory: \`trained_model/\`
+
+          ## Triggered by:
+          - Comment in: ${ISSUE_URL}
+          - Target PR: ${PR_LINK}
+
+          This PR was automatically generated by the GlitchWitcher workflow.
+          EOF
+
+          # Outputs for subsequent steps
+          echo "branch_name=$branch_name" >> "$GITHUB_OUTPUT"
+          echo "target_dir=$target_dir" >> "$GITHUB_OUTPUT"
+          echo "pr_body_path=aqa-triage-data/pr_body.md" >> "$GITHUB_OUTPUT"
+
+      - name: Create Pull Request to aqa-triage-data
+        id: cpr
+        uses: peter-evans/create-pull-request@271a8d0340265f705b14b6d32b9829c1cb33d45e # v7.0.8
+        with:
+          token: ${{ secrets.ADOPTIUM_AQAVIT_BOT_TOKEN }}
+          path: aqa-triage-data
+          commit-message: "Add dataset and trained model for ${{ needs.glitch-witcher.outputs.full_repo_name }}"
+          committer: GlitchWitcher Bot <glitchwicher-bot@adoptium.net>
+          author: GlitchWitcher Bot <glitchwicher-bot@adoptium.net>
+          title: "Add GlitchWitcher dataset for ${{ needs.glitch-witcher.outputs.full_repo_name }}"
+          body-path: ${{ steps.prep-pr.outputs.pr_body_path }}
+          branch: ${{ steps.prep-pr.outputs.branch_name }}
+          base: main
+          draft: false
+          add-paths: |
+            ${{ steps.prep-pr.outputs.target_dir }}/**
