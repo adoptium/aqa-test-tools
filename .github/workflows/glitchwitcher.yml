@@ -1,5 +1,16 @@
 name: GlitchWitcher - Bug Prediction Analysis
 
+# SETUP REQUIRED before enabling this workflow (these settings are not part of the repository content):
+#   Settings -> Environments -> "aqavit-publish" must exist, with
+#     - Required reviewers configured (the approval is what protects the token), and
+#     - GLITCHWITCHER_TRIAGE_DATA_TOKEN stored as an *environment* secret only. It must be a fine-grained
+#       PAT, resource owner "adoptium", access to the single repository adoptium/aqa-triage-data, with only
+#       Contents: read and write, Pull requests: read and write (Metadata: read is implicit), and an expiry.
+#   Do not create a repository or organization secret with this name: those are readable by other jobs
+#   and would be used silently if the environment secret is missing.
+# If the Environment does not exist, GitHub creates an unprotected one on first use. Do not enable this
+# workflow until a maintainer has verified the above.
+
 on:
   issue_comment:
     types: [created]
@@ -478,7 +489,7 @@ jobs:
         id: cpr
         uses: peter-evans/create-pull-request@271a8d0340265f705b14b6d32b9829c1cb33d45e # v7.0.8
         with:
-          token: ${{ secrets.ADOPTIUM_AQAVIT_BOT_TOKEN }}
+          token: ${{ secrets.GLITCHWITCHER_TRIAGE_DATA_TOKEN }}
           path: aqa-triage-data
           commit-message: "Add dataset and trained model for ${{ needs.glitch-witcher.outputs.full_repo_name }}"
           committer: GlitchWitcher Bot <glitchwicher-bot@adoptium.net>
