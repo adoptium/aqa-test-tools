@@ -6,7 +6,11 @@ on:
 
 jobs:
   parse-comment:
-    if: github.event.issue.pull_request == null && contains(github.event.comment.body, 'gw --repo')
+    # Only trusted users may trigger the workflow.
+    if: >-
+      github.event.issue.pull_request == null &&
+      contains(github.event.comment.body, 'gw --repo') &&
+      contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association)
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -33,8 +37,11 @@ jobs:
             exit 1
           fi
           
-          # Validate repository URL format
-          if ! echo "$repo_url" | grep -qE '^https://github\.com/[a-zA-Z0-9._-]+/[a-zA-Z0-9._-]+/?$'; then
+          # Validate repository URL format. Bash's =~ is anchored on the whole string, so a value
+          # made of several lines (several "gw --repo" matches) is rejected, unlike "grep -q" which
+          # accepts it if any one line matches.
+          repo_url_re='^https://github\.com/[a-zA-Z0-9._-]+/[a-zA-Z0-9._-]+/?$'
+          if ! [[ "$repo_url" =~ $repo_url_re ]]; then
             echo "Error: Invalid repository URL format. Must be a GitHub repository URL."
             exit 1
           fi
@@ -54,11 +61,26 @@ jobs:
           
           # Extract branch
           branch_raw=$(echo "$COMMENT_BODY" | grep -oP -- '--branch\s+\K[^\s]+' || echo "")
-          if [ -n "$branch_raw" ]; then
-            branch="$branch_raw"
-          else
-            branch=""
+          if [ -z "$branch_raw" ]; then
+            # No --branch given: resolve the repository's default branch here, so that it is validated
+            # below like a user-supplied one. BugPredict/gw.sh uses the branch in an eval, and a
+            # repository can have a default branch name containing shell metacharacters.
+            branch_raw=$(GIT_TERMINAL_PROMPT=0 git ls-remote --symref "$repo_url" HEAD 2>/dev/null \
+              | awk '/^ref:/ { sub("^refs/heads/", "", $2); print $2; exit }')
+            if [ -z "$branch_raw" ]; then
+              echo "Error: Could not determine the default branch of the repository. Please specify --branch."
+              exit 1
+            fi
           fi
+
+          # Validate the whole value: no leading dash or dot, no '..', only safe characters.
+          # Several "--branch" arguments give a multi-line value, which this rejects.
+          branch_re='^[A-Za-z0-9][A-Za-z0-9._/-]*$'
+          if ! [[ "$branch_raw" =~ $branch_re ]] || [[ "$branch_raw" == *..* ]]; then
+            echo "Error: Invalid branch name. Please specify a branch with only letters, digits and . _ / -"
+            exit 1
+          fi
+          branch="$branch_raw"
           
           echo "repo_url=$repo_url" >> $GITHUB_OUTPUT
           echo "limit=$limit" >> $GITHUB_OUTPUT
@@ -74,15 +96,17 @@ jobs:
       
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
         
       - name: Set up Ruby
-        uses: ruby/setup-ruby@v1
+        uses: ruby/setup-ruby@34b365e1e32b15356c6b9ac5c747c8bcfc9ffd5b # v1.353.0
         with:
           ruby-version: '2.7'
           
       - name: Install bugspots gem
-        run: gem install bugspots
+        run: gem install bugspots -v 0.2.2
         
       - name: Run Bugspots Comment Analyzer
         id: bugspots
@@ -282,7 +306,7 @@ jobs:
           fi
           
       - name: Comment on issue
-        uses: actions/github-script@v7
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         with:
           script: |
             const fs = require('fs');

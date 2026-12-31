@@ -6,7 +6,11 @@ on:
 
 jobs:
   parse-comment:
-    if: github.event.issue.pull_request && startsWith(github.event.comment.body, '.ch_gitcompare')
+    # Only trusted users may trigger the workflow.
+    if: >-
+      github.event.issue.pull_request &&
+      startsWith(github.event.comment.body, '.ch_gitcompare') &&
+      contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association)
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -71,7 +75,9 @@ jobs:
       pull-requests: write
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Run CommitHunter
         id: run_commit_hunter
@@ -113,17 +119,28 @@ jobs:
           fi
 
       - name: Prepare comment
+        env:
+          URL_OPENJ9: ${{ steps.parse_urls.outputs.url_openj9 }}
+          URL_OMR: ${{ steps.parse_urls.outputs.url_omr }}
+          URL_JCL: ${{ steps.parse_urls.outputs.url_jcl }}
         run: |
+          # Only accept GitHub URLs (or an empty value) in the comment
+          for v in URL_OPENJ9 URL_OMR URL_JCL; do
+            if [ -n "${!v}" ] && ! [[ "${!v}" =~ ^https://github\.com/[A-Za-z0-9._/?=%:@~+-]+$ ]]; then
+              echo "Error: $v is not a valid GitHub URL"
+              exit 1
+            fi
+          done
           echo "## 🔍 GitCompare Results" > comment.md
           echo "" >> comment.md
           echo "### OpenJ9 Changes" >> comment.md
-          echo "${{ steps.parse_urls.outputs.url_openj9 }}" >> comment.md
+          echo "$URL_OPENJ9" >> comment.md
           echo "" >> comment.md
           echo "### OMR Changes" >> comment.md
-          echo "${{ steps.parse_urls.outputs.url_omr }}" >> comment.md
+          echo "$URL_OMR" >> comment.md
           echo "" >> comment.md
           echo "### JCL Changes" >> comment.md
-          echo "${{ steps.parse_urls.outputs.url_jcl }}" >> comment.md
+          echo "$URL_JCL" >> comment.md
           echo "" >> comment.md
           echo "> 💡 **Note:** These links show the differences between the specified builds."
           
