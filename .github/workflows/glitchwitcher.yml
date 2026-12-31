@@ -100,7 +100,9 @@ jobs:
         with:
           repository: adoptium/aqa-triage-data
           path: aqa-triage-data
-          ref: main
+          # Pinned: ExtractTraditionalFeatures.sh is copied and executed by this job.
+          # fa625ad3 is the last commit that changed the script; update this SHA after reviewing any script change.
+          ref: fa625ad3a8ef146b331b5f6915f132737c672bd5
           persist-credentials: false
 
       - name: Copy scripts

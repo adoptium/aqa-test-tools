@@ -37,8 +37,11 @@ jobs:
             exit 1
           fi
           
-          # Validate repository URL format
-          if ! echo "$repo_url" | grep -qE '^https://github\.com/[a-zA-Z0-9._-]+/[a-zA-Z0-9._-]+/?$'; then
+          # Validate repository URL format. Bash's =~ is anchored on the whole string, so a value
+          # made of several lines (several "gw --repo" matches) is rejected, unlike "grep -q" which
+          # accepts it if any one line matches.
+          repo_url_re='^https://github\.com/[a-zA-Z0-9._-]+/[a-zA-Z0-9._-]+/?$'
+          if ! [[ "$repo_url" =~ $repo_url_re ]]; then
             echo "Error: Invalid repository URL format. Must be a GitHub repository URL."
             exit 1
           fi
@@ -59,8 +62,10 @@ jobs:
           # Extract branch
           branch_raw=$(echo "$COMMENT_BODY" | grep -oP -- '--branch\s+\K[^\s]+' || echo "")
           if [ -n "$branch_raw" ]; then
-            # Validate branch name: no leading dash or dot, no '..', only safe characters
-            if ! echo "$branch_raw" | grep -qE '^[A-Za-z0-9][A-Za-z0-9._/-]*$' || [[ "$branch_raw" == *..* ]]; then
+            # Validate the whole value: no leading dash or dot, no '..', only safe characters.
+            # Several "--branch" arguments give a multi-line value, which this rejects.
+            branch_re='^[A-Za-z0-9][A-Za-z0-9._/-]*$'
+            if ! [[ "$branch_raw" =~ $branch_re ]] || [[ "$branch_raw" == *..* ]]; then
               echo "Error: Invalid branch name."
               exit 1
             fi
