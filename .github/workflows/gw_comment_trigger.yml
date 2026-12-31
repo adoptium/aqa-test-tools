@@ -61,18 +61,26 @@ jobs:
           
           # Extract branch
           branch_raw=$(echo "$COMMENT_BODY" | grep -oP -- '--branch\s+\K[^\s]+' || echo "")
-          if [ -n "$branch_raw" ]; then
-            # Validate the whole value: no leading dash or dot, no '..', only safe characters.
-            # Several "--branch" arguments give a multi-line value, which this rejects.
-            branch_re='^[A-Za-z0-9][A-Za-z0-9._/-]*$'
-            if ! [[ "$branch_raw" =~ $branch_re ]] || [[ "$branch_raw" == *..* ]]; then
-              echo "Error: Invalid branch name."
+          if [ -z "$branch_raw" ]; then
+            # No --branch given: resolve the repository's default branch here, so that it is validated
+            # below like a user-supplied one. BugPredict/gw.sh uses the branch in an eval, and a
+            # repository can have a default branch name containing shell metacharacters.
+            branch_raw=$(GIT_TERMINAL_PROMPT=0 git ls-remote --symref "$repo_url" HEAD 2>/dev/null \
+              | awk '/^ref:/ { sub("^refs/heads/", "", $2); print $2; exit }')
+            if [ -z "$branch_raw" ]; then
+              echo "Error: Could not determine the default branch of the repository. Please specify --branch."
               exit 1
             fi
-            branch="$branch_raw"
-          else
-            branch=""
           fi
+
+          # Validate the whole value: no leading dash or dot, no '..', only safe characters.
+          # Several "--branch" arguments give a multi-line value, which this rejects.
+          branch_re='^[A-Za-z0-9][A-Za-z0-9._/-]*$'
+          if ! [[ "$branch_raw" =~ $branch_re ]] || [[ "$branch_raw" == *..* ]]; then
+            echo "Error: Invalid branch name. Please specify a branch with only letters, digits and . _ / -"
+            exit 1
+          fi
+          branch="$branch_raw"
           
           echo "repo_url=$repo_url" >> $GITHUB_OUTPUT
           echo "limit=$limit" >> $GITHUB_OUTPUT
